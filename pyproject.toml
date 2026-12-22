@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "adaptiveimi"
+version = "0.1.0"
+description = "A lightweight long-context inference library with pluggable AdaptiveIMI attention."
+requires-python = ">=3.10"
+dependencies = ["torch>=2.5"]
+
+[project.optional-dependencies]
+models = ["transformers>=4.51,<6", "safetensors"]
+benchmarks = ["datasets>=2.18", "rouge>=1.0.1", "jieba>=0.42", "fuzzywuzzy>=0.18"]
+profiling = ["matplotlib>=3.7"]
+
+[tool.setuptools.packages.find]
+include = ["adaptive_imi*"]
+
+[tool.setuptools.package-data]
+adaptive_imi = ["kernels/csrc/*.cu", "kernels/csrc/*.md", "kernels/csrc/*/*", "benchmarks/resources/*.json", "benchmarks/resources/*.txt", "protected/*.json"]

@@ -1,0 +1,26 @@
+{
+  "dataset": {
+    "name": "longbench",
+    "task": "qasper",
+    "path": "../../data/benchmarks/longbench/qasper.jsonl",
+    "limit": 10
+  },
+  "model": {
+    "path": "./models/llama",
+    "dtype": "bf16",
+    "device": "cuda:0",
+    "chat_template": "auto"
+  },
+  "inference": {
+    "backend": "adaptive_imi",
+    "prefill_chunk_size": 4096,
+    "max_input_tokens": 16000,
+    "truncation": "middle",
+    "imi": {
+      "k_policy": "adaptive",
+      "candidate_mode": "all"
+    }
+  },
+  "output": "../../artifacts/benchmarks/examples/longbench-llama.jsonl",
+  "seed": 42
+}

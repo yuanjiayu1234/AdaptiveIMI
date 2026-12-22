@@ -1,0 +1,54 @@
+{
+  "niah_single_1": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_single_2": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_single_3": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_multikey_1": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_multikey_2": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_multikey_3": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_multivalue": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "niah_multiquery": {
+    "metric": "all",
+    "max_tokens": 128
+  },
+  "vt": {
+    "metric": "all",
+    "max_tokens": 30
+  },
+  "cwe": {
+    "metric": "all",
+    "max_tokens": 120
+  },
+  "fwe": {
+    "metric": "all",
+    "max_tokens": 50
+  },
+  "qa_1": {
+    "metric": "any",
+    "max_tokens": 32
+  },
+  "qa_2": {
+    "metric": "any",
+    "max_tokens": 32
+  }
+}

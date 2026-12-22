@@ -1,0 +1,29 @@
+{
+  "dataset": {
+    "name": "longbenchv2",
+    "path": "../../data/benchmarks/longbenchv2/data.json",
+    "limit": 10
+  },
+  "model": {
+    "path": "./models/qwen",
+    "dtype": "bf16",
+    "device": "cuda:0",
+    "chat_template": "auto",
+    "enable_thinking": false
+  },
+  "inference": {
+    "backend": "adaptive_imi",
+    "prefill_chunk_size": 4096,
+    "max_input_tokens": 32000,
+    "truncation": "middle",
+    "imi": {
+      "k_policy": "adaptive",
+      "candidate_mode": "all"
+    },
+    "sampling": {
+      "max_tokens": 128
+    }
+  },
+  "output": "../../artifacts/benchmarks/examples/longbenchv2-qwen.jsonl",
+  "seed": 42
+}

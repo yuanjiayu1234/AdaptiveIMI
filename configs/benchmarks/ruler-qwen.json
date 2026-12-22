@@ -1,0 +1,22 @@
+{
+  "dataset": {
+    "name": "ruler",
+    "task": "niah_single_1",
+    "path": "../../data/benchmarks/ruler/llama31-n200/16384/niah_single_1/validation.jsonl",
+    "limit": 10,
+    "split": "validation"
+  },
+  "model": {
+    "path": "./models/qwen",
+    "dtype": "bf16",
+    "device": "cuda:0",
+    "chat_template": "never"
+  },
+  "inference": {
+    "backend": "full",
+    "prefill_chunk_size": 4096,
+    "truncation": "error"
+  },
+  "output": "../../artifacts/benchmarks/examples/ruler-qwen.jsonl",
+  "seed": 42
+}
