@@ -58,7 +58,7 @@ def test_report_supports_full_and_paired_intervals(tmp_path):
     assert row['trained_minus_full']==pytest.approx(-5.0)
     assert row['trained_minus_sequential']==pytest.approx(45.0)
     assert row['trained_minus_sequential_ci95_low'] is not None
-    md=(tmp_path/'report/REPORT.md').read_text()
+    md=(tmp_path/'report/REPORT.md').read_text(encoding='utf-8')
     assert '# Qwen3-8B 对照' in md and '|Full|' in md and 'Trained−Full' in md
 
 

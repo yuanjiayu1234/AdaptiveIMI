@@ -32,6 +32,11 @@ def prepare_tokens(sample,tokenizer,model_config,inference_config,max_tokens,mod
         input_limit=min(input_limit,inference_config.max_input_tokens) if input_limit is not None else inference_config.max_input_tokens
     original=len(ids)
     if input_limit is not None and input_limit<1:raise ValueError('generation budget leaves no room for a prompt')
+    length = inference_config.input_length
+    if length is not None:
+        if length > len(ids) or (input_limit is not None and length > input_limit):
+            raise ValueError(f"cannot take {length} real input tokens from {len(ids)} within limit {input_limit}")
+        ids = ids[:length]
     if input_limit is not None and len(ids)>input_limit:
         if inference_config.truncation=='error':raise ValueError(f'prompt has {len(ids)} tokens; input limit is {input_limit}; choose truncation=middle explicitly')
         head=(input_limit+1)//2;tail=input_limit-head
@@ -56,54 +61,142 @@ class _PreparedInputAdapter:
     def input_lengths(self,input_ids):return [len(self.ids)]
 
 
-def run(config,llm=None):
-    """Run all selected samples; retain partial outputs and propagate failures."""
+def _runtime(config, llm, stack):
+    """Share model construction across local and replicated inference."""
     import torch
-    dataset=DatasetRegistry.create(config.dataset.name,config.dataset.task)
-    output=Path(config.output);output.parent.mkdir(parents=True,exist_ok=True)
-    metadata=output.with_suffix(output.suffix+'.config.json')
-    summary_path=output.with_suffix(output.suffix+'.scores.json')
-    if any(p.exists() for p in [output,metadata,summary_path]):raise FileExistsError('output/config/scores already exist; choose a new output path')
-    metadata.write_text(json.dumps(asdict(config),ensure_ascii=False,indent=2))
-    torch.manual_seed(config.seed)
+    from .. import DataParallelLLM
+    model, inf = config.model, config.inference
+    devices = model.devices or []
     if llm is None:
-        model=config.model;inference=config.inference
-        dtype={'bf16':'bfloat16','fp16':'float16'}.get(model.dtype,model.dtype)
-        options=dict(model.options)
-        if dtype!='auto':
-            if dtype not in {'bfloat16','float16','float32'}:raise ValueError('unsupported dtype')
-            dtype=getattr(torch,dtype)
-        llm=LLM(model=model.path,tokenizer=model.tokenizer,dtype=dtype,device=model.device,
-                attention_backend=inference.backend,
-                imi_config=AdaptiveIMIConfig(**inference.imi) if inference.backend=='adaptive_imi' else None,
-                max_model_len=inference.max_model_len,prefill_chunk_size=inference.prefill_chunk_size,
-                local_files_only=model.local_files_only,**options)
-    adapter=llm.engine.model
-    scores=[];samples=[];seen=set()
-    try:
-        with output.open('x',encoding='utf-8') as handle:
-            for index,row in enumerate(load_rows(config.dataset),config.dataset.start):
-                sample=dataset.parse(row,index)
-                if sample.id in seen:raise ValueError(f'duplicate sample id {sample.id}')
-                seen.add(sample.id)
-                params=SamplingParams(**dict({'max_tokens':sample.max_tokens},**config.inference.sampling))
-                params.validate()
-                ids,prompt_info=prepare_tokens(sample,adapter.tokenizer,config.model,config.inference,
-                                               params.max_tokens,adapter.config.max_position_embeddings)
-                llm.engine.model=_PreparedInputAdapter(adapter,ids,llm.engine.device)
-                start=time.perf_counter()
-                result=llm.generate(sample.prompt,params)[0]
-                prediction=result.outputs[0].text
-                value=dataset.score(prediction,sample)
-                record=dict(id=sample.id,dataset=config.dataset.name,task=config.dataset.task,
-                            prediction=prediction,answers=sample.answers,score=value,
-                            token_ids=result.outputs[0].token_ids,finish_reason=result.outputs[0].finish_reason,
-                            prompt_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
-                            **prompt_info,metadata=sample.metadata,wall_seconds=time.perf_counter()-start)
-                handle.write(json.dumps(record,ensure_ascii=False)+'\n');handle.flush()
-                scores.append(value);samples.append(sample)
-    finally:
-        llm.engine.model=adapter
-    summary=dataset.aggregate(scores,samples)
-    summary_path.write_text(json.dumps(summary,ensure_ascii=False,indent=2))
+        dtype = {"bf16": "bfloat16", "fp16": "float16"}.get(model.dtype, model.dtype)
+        if dtype != "auto":
+            if dtype not in {"bfloat16", "float16", "float32"}:
+                raise ValueError("unsupported dtype")
+            dtype = getattr(torch, dtype)
+        options = dict(model=model.path, tokenizer=model.tokenizer, dtype=dtype,
+                       attention_backend=inf.backend, joint_decode=inf.joint_decode,
+                       max_model_len=inf.max_model_len, prefill_chunk_size=inf.prefill_chunk_size,
+                       local_files_only=model.local_files_only, **model.options)
+        if inf.backend == "adaptive_imi":
+            options["imi_config"] = AdaptiveIMIConfig(**inf.imi)
+        if model.qwen3_yarn or len(devices) > 1:
+            from transformers import AutoConfig
+            from ..models.rope import qwen3_yarn_config
+            cfg = AutoConfig.from_pretrained(model.path, local_files_only=model.local_files_only)
+            if model.qwen3_yarn:
+                cfg = qwen3_yarn_config(cfg)
+                options["config"] = cfg
+        if len(devices) > 1:
+            from transformers import AutoTokenizer
+            tokenizer = AutoTokenizer.from_pretrained(model.tokenizer or model.path,
+                                                       local_files_only=model.local_files_only)
+            pool = stack.enter_context(DataParallelLLM(devices=devices, batch_size=inf.batch_size,
+                                                        **options))
+            return pool.generate_rows, tokenizer, cfg.max_position_embeddings
+        device = f"cuda:{devices[0]}" if devices else model.device
+        llm = LLM(device=device, **options)
+    elif len(devices) > 1:
+        raise ValueError("cannot use an injected single LLM with multiple devices")
+    adapter = llm.engine.model
+    return llm.engine.generate_rows, adapter.tokenizer, adapter.config.max_position_embeddings
+
+
+def _waves(config, dataset, tokenizer, model_limit):
+    """Bound queued input size and never mix incompatible generation limits."""
+    inf = config.inference
+    capacity = inf.batch_size * len(config.model.devices or [config.model.device])
+    seen = set()
+    wave = []
+    params = None
+    for index, row in enumerate(load_rows(config.dataset), config.dataset.start):
+        sample = dataset.parse(row, index)
+        if sample.id in seen:
+            raise ValueError(f"duplicate sample id {sample.id}")
+        seen.add(sample.id)
+        args = {"max_tokens": sample.max_tokens, **inf.sampling}
+        if inf.mode == "performance":
+            args["ignore_eos"] = True
+        current = SamplingParams(**args)
+        current.validate()
+        if wave and current != params:
+            yield params, wave
+            wave = []
+        params = current
+        ids, info = prepare_tokens(sample, tokenizer, config.model, inf, params.max_tokens, model_limit)
+        wave.append((sample, ids, info))
+        if len(wave) == capacity:
+            yield params, wave
+            wave = []
+    if wave:
+        yield params, wave
+
+
+def run(config, llm=None):
+    """Run one dataset task. A failed run retains only complete prediction rows."""
+    from contextlib import ExitStack
+    import torch
+    ds, inf = config.dataset, config.inference
+    perf = inf.mode == "performance"
+    dataset = DatasetRegistry.create(ds.name, ds.task)
+    output = Path(config.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    metadata = Path(str(output) + ".config.json")
+    summary_path = Path(str(output) + (".performance.json" if perf else ".scores.json"))
+    if any(p.exists() for p in (output, metadata, summary_path)):
+        raise FileExistsError("output/config/summary already exists; choose a new output path")
+    with metadata.open("x", encoding="utf-8") as f:
+        json.dump(asdict(config), f, ensure_ascii=False, indent=2)
+    torch.manual_seed(config.seed)
+    scores, samples = [], []
+    total_tokens = total_rows = 0
+    total_seconds = 0.
+    warmed = set()
+    with ExitStack() as stack:
+        generate, tokenizer, limit = _runtime(config, llm, stack)
+        handle = stack.enter_context(output.open("x", encoding="utf-8"))
+        for wave_id, (params, wave) in enumerate(_waves(config, dataset, tokenizer, limit)):
+            prompts = [s.prompt for s, _, _ in wave]
+            rows = [ids for _, ids, _ in wave]
+            # Warm each distinct shape once. In particular, initialize lazy GPU workers
+            # outside the timed region, including a previously unused final replica.
+            shape = tuple(map(len, rows))
+            if perf and shape not in warmed:
+                generate(prompts, rows, SamplingParams(max_tokens=min(8, params.max_tokens),
+                                                       ignore_eos=True))
+                warmed.add(shape)
+            start = time.perf_counter()
+            results = generate(prompts, rows, params)
+            elapsed = time.perf_counter() - start
+            total_seconds += elapsed
+            if len(results) != len(wave):
+                raise RuntimeError("generation returned the wrong batch size")
+            for (sample, ids, info), result in zip(wave, results, strict=True):
+                if result.prompt_token_ids != ids or result.prompt != sample.prompt:
+                    raise RuntimeError("generation changed prompt IDs or input order")
+                answer = result.outputs[0]
+                if perf and len(answer.token_ids) != params.max_tokens:
+                    raise RuntimeError("performance run stopped early")
+                record = dict(id=sample.id, dataset=ds.name, task=ds.task,
+                              prediction=answer.text, answers=sample.answers,
+                              token_ids=answer.token_ids, finish_reason=answer.finish_reason,
+                              prompt_sha256=hashlib.sha256(json.dumps(ids).encode()).hexdigest(),
+                              **info, metadata=sample.metadata, wave=wave_id,
+                              wave_size=len(wave), wave_seconds=elapsed)
+                if len(wave) == 1:
+                    record["wall_seconds"] = elapsed
+                if not perf:
+                    record["score"] = dataset.score(answer.text, sample)
+                    scores.append(record["score"])
+                    samples.append(sample)
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                handle.flush()
+                total_tokens += len(answer.token_ids)
+                total_rows += 1
+    if not total_rows:
+        raise ValueError("no samples selected")
+    summary = (dict(samples=total_rows, generated_tokens=total_tokens, seconds=total_seconds,
+                    output_tokens_per_second=total_tokens / total_seconds)
+               if perf else dataset.aggregate(scores, samples))
+    with summary_path.open("x", encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
     return summary

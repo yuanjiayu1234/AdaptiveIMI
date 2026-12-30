@@ -124,16 +124,26 @@ def test_cuda_callback_exception_drains_graph_and_pinned_leases():
     prompt='abcdefghijklmnopqrstuvwxyz'
     params=SamplingParams(max_tokens=24,ignore_eos=True)
     llm.generate(prompt,params)
-    torch.cuda.synchronize();gc.collect()
-    baseline=torch.cuda.memory_allocated()
+    def live_bytes():
+        torch.cuda.synchronize()
+        gc.collect()
+        # Each captured request can use a different stream. Exclude the cuBLAS
+        # workspace cached per stream from both measurements. Keep live tensors
+        # and CUDA graph allocations visible to the strict equality check.
+        clear = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+        if clear is not None:
+            clear()
+        return torch.cuda.memory_allocated()
+
+    baseline=live_bytes()
     calls=[]
     def fail(row,token):
         calls.append(token)
         if len(calls)==7:raise RuntimeError('injected CUDA callback failure')
     with pytest.raises(RuntimeError,match='injected CUDA callback failure'):
         llm.generate(prompt,params,on_token=fail)
-    torch.cuda.synchronize();gc.collect()
+    after_failure=live_bytes()
     assert backend.host_pool.stats()['active_leases']==0
-    assert torch.cuda.memory_allocated()==baseline
+    assert after_failure==baseline
     # A new request must remain usable and not inherit abandoned state.
     assert len(llm.generate(prompt,params)[0].outputs[0].token_ids)==24

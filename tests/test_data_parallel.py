@@ -54,3 +54,28 @@ def test_three_process_rotation(monkeypatch):
             out = pool.generate(prompts, params, replicas=width)
             assert [o.prompt for o in out] == prompts
             assert "".join(o.gpu[-1] for o in out) == expected
+
+
+class TokenReplica:
+    def __init__(self, device):
+        self.engine = self
+
+    def generate_rows(self, prompts, rows, params):
+        return [SimpleNamespace(prompt=p, prompt_token_ids=r, gpu=os.environ["CUDA_VISIBLE_DEVICES"])
+                for p, r in zip(prompts, rows, strict=True)]
+
+
+def test_prepared_rows_mixed_lengths(monkeypatch):
+    from adaptive_imi import DataParallelLLM
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,3,2")
+    prompts = [str(i) for i in range(11)]
+    rows = [[i] * (1 + i % 3) for i in range(11)]
+    with DataParallelLLM(devices=[1, 0, 2], batch_size=2, factory=TokenReplica) as dp:
+        outputs = dp.generate_rows(prompts, rows, SamplingParams())
+        assert [o.prompt_token_ids for o in outputs] == rows
+        assert [o.prompt for o in outputs] == prompts
+        assert {o.gpu for o in outputs} == {"2", "3", "5"}
+        with pytest.raises(ValueError):
+            dp.generate_rows(prompts, rows[:-1], SamplingParams())
+    with pytest.raises(ValueError):
+        dp.generate_rows(prompts, rows, SamplingParams())

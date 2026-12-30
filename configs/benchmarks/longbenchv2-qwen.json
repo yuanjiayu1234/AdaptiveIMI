@@ -5,7 +5,7 @@
     "limit": 10
   },
   "model": {
-    "path": "./models/qwen",
+    "path": "../../models/qwen",
     "dtype": "bf16",
     "device": "cuda:0",
     "chat_template": "auto",
@@ -18,7 +18,9 @@
     "truncation": "middle",
     "imi": {
       "k_policy": "adaptive",
-      "candidate_mode": "all"
+      "candidate_mode": "all",
+      "partition": "sequential_rope_pairs",
+      "retrieval_budget": 0.1
     },
     "sampling": {
       "max_tokens": 128

@@ -2,12 +2,12 @@
   "dataset": {
     "name": "ruler",
     "task": "niah_single_1",
-    "path": "../../data/benchmarks/ruler/llama31-n200/16384/niah_single_1/validation.jsonl",
+    "path": "../../data/benchmarks/ruler/qwen/16384/niah_single_1/validation.jsonl",
     "limit": 10,
     "split": "validation"
   },
   "model": {
-    "path": "./models/qwen",
+    "path": "../../models/qwen",
     "dtype": "bf16",
     "device": "cuda:0",
     "chat_template": "never"

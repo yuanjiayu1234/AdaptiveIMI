@@ -4,7 +4,7 @@
 
 Use a Linux host with an NVIDIA GPU, a working NVIDIA driver, a CUDA toolkit including `nvcc`, and a C++17 compiler. The native provider requires FlashAttention and FlashInfer. There is no CPU attention fallback. Reserve disk space for compiled extensions and host RAM for pinned KV.
 
-[Package metadata](../pyproject.toml) requires Python 3.10+ and PyTorch 2.5+. These are lower bounds. One working environment used Python 3.10.20, PyTorch 2.13.0+cu132, CUDA toolkit 13.2, flash-attn 2.7.3, flashinfer-python 0.7.5.post1 and Transformers 5.20.2 on an RTX 4090. This records an observed environment, not a compatibility matrix.
+[Package metadata](../pyproject.toml) requires Python 3.10+ and PyTorch 2.5+. Match the PyTorch CUDA build, toolkit and extension wheels. Use a UTF-8 locale or set `PYTHONUTF8=1` for multilingual inputs and reports.
 
 ## 1. Build a source environment
 
@@ -13,6 +13,7 @@ git clone https://github.com/yuanjiayu1234/AdaptiveIMI.git
 cd AdaptiveIMI
 python3 -m venv .venv
 source .venv/bin/activate
+export PYTHONUTF8=1
 python -m pip install --upgrade pip setuptools wheel packaging ninja psutil
 nvidia-smi
 nvcc --version

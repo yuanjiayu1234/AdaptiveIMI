@@ -6,7 +6,7 @@ AdaptiveIMI is a CUDA inference library for long-context decoder-only models. It
 |---|---|
 | Install from source and run a local model | [Installation and first generation](docs/installation.md) |
 | Add an attention method without changing the engine | [Backend integration contract](docs/methods.md) |
-| Compare outputs on LongBench and RULER | [Evaluation and reproduction](docs/evaluation.md) |
+| Score LongBench, LongBench v2 or RULER and measure throughput | [Evaluation and reproduction](docs/evaluation.md) |
 | Run a resumable multi-method comparison | [Evaluation suite](tools/eval_suite/README.md) |
 | Learn a model-specific partition | [Offline partition tools](examples/partition_tools/README.md) |
 
@@ -48,6 +48,33 @@ print(len(result.prompt_token_ids), result.outputs[0].text)
 For single-host data parallelism use [DataParallelLLM](adaptive_imi/api/data_parallel.py) with `devices=[0, 1]` and a per-device `batch_size`. Each device needs space for a model replica. Use visible GPU indices and call `close()` when finished. This API targets offline batches. It does not implement continuous serving or tensor parallelism.
 
 Keep model revision, tokenizer, input tokens, generation settings and batch shape fixed when comparing runs. Small numeric differences can change generated text. [Evaluation](docs/evaluation.md) describes how to check paired inputs and scores.
+
+From the repository root, generate from one or more UTF-8 files with the
+[batch example](examples/basic_generate.py). Each file is a complete raw prompt.
+Set `MODEL` and `PROMPT` as in the installation guide.
+
+```bash
+python -m examples.basic_generate --model "$MODEL" --devices 0 --batch-size 2 "$PROMPT" /path/to/second-prompt.txt
+```
+
+Pass different files for independent requests. To use two GPUs, expose both with
+`CUDA_VISIBLE_DEVICES=0,1` and pass `--devices 0,1`. In Python scripts, create the
+worker pool inside an `if __name__ == "__main__":` guard.
+
+## Evaluate a checkpoint
+
+Use the [same command](docs/evaluation.md) across supported architectures and
+datasets. Set `DATA` to your prepared benchmark directory. The following command
+uses sequential RoPE pairs and a 10% middle-token retrieval budget.
+
+```bash
+python -m adaptive_imi.benchmarks --model "$MODEL" --method adaptive_imi \
+  --dataset longbench --task qasper --input "$DATA/longbench/qasper.jsonl" \
+  --devices 0 --batch-size 2 --limit 2 --output "$(mktemp -d)/predictions.jsonl"
+```
+
+Switch to `--method full` for dense attention. Use `--mode performance` with
+`--output-length` for fixed-length generation. Keep quality runs separate.
 
 ## Project resources
 

@@ -140,6 +140,18 @@ class DataParallelLLM:
                 rows = [row for part in encoded for row in part]
                 if len(rows) != len(prompts) or any(not row for row in rows):
                     raise ValueError("expected one nonempty token row per prompt")
+        return self._dispatch(prompts, sampling_params, rows, width)
+
+    def generate_rows(self, prompts, rows, sampling_params):
+        """Dispatch pre-tokenized inputs without reapplying templates or adding padding."""
+        sampling_params.validate()
+        if not self._workers:
+            raise ValueError("closed pool")
+        if not prompts or len(prompts) != len(rows) or any(not row for row in rows):
+            raise ValueError("expected one nonempty token row per prompt")
+        return self._dispatch(prompts, sampling_params, rows, len(self._workers))
+
+    def _dispatch(self, prompts, sampling_params, rows, width):
         lengths = list(map(len, rows)) if rows is not None else [1] * len(prompts)
         jobs = []
         results = [None] * len(prompts)

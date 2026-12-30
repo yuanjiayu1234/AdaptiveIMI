@@ -1,4 +1,6 @@
-# Independent benchmark integration
+# Benchmark configuration and adapters
+
+[Command-line walkthrough](../../docs/evaluation.md) · [Example configurations](../../configs/benchmarks/)
 
 Datasets, model architectures and inference options have independent interfaces.
 The runtime does not import the original research repository. Model weights and
@@ -43,17 +45,47 @@ Supported datasets:
   Supports the 13 standard named tasks. Input generation remains a separate data
   preparation step; this module does not silently generate substitute samples.
 
-The runner processes requests sequentially, preserving per-sample limits and
-stopping. This is benchmark integration, not a serving scheduler. Dataset defaults
-control whether chat templating is appropriate, while `model.chat_template` can
-explicitly override that policy. Tokenization happens exactly once; middle
-truncation must be explicitly enabled and reserves space for generated tokens.
-RULER defaults to no additional chat wrapper to preserve its prepared prompt.
+## Reproduce a run from JSON
 
-`output` creates three files: predictions JSONL, `.config.json`, and `.scores.json`.
-Existing files cause an error. A failure retains partial predictions and propagates;
-no successful summary is written for an incomplete run. Scores are 0–100 aggregates,
-per-sample scores 0–1. Wall time is diagnostic and includes scoring, not baseline TPOT.
+Use `--config` on its own. For an existing run, copy its `.config.json` sidecar
+and change `output` to an unused path. For example, save this file next to
+the `model` and `data` directories and run with `--config /path/to/run.json`.
+
+```json
+{
+  "dataset": {"name": "longbench", "task": "qasper", "path": "./data/qasper.jsonl", "limit": 2},
+  "model": {"path": "./model", "devices": [0], "dtype": "bf16"},
+  "inference": {
+    "backend": "adaptive_imi", "batch_size": 2, "joint_decode": false,
+    "prefill_chunk_size": 2048, "mode": "quality",
+    "imi": {"partition": "sequential_rope_pairs", "retrieval_budget": 0.1,
+            "k_policy": "adaptive", "candidate_mode": "all"}
+  },
+  "output": "./results/run.jsonl"
+}
+```
+
+- Set `model.devices` to visible GPU indices such as `[0, 1]`. Each device holds one
+  replica. Legacy `model.device` remains available for single-device configs.
+- `inference.batch_size` limits requests per GPU. Multi-device runs and
+  `inference.joint_decode` require greedy sampling. Input order is preserved.
+- Set `inference.backend` to `full` and remove `imi` for dense attention.
+  A learned partition uses `partition: "learned"` with `partition_path` relative
+  to the config file. For static Qwen3 YaRN set `model.qwen3_yarn` to true.
+- Dataset defaults select chat formatting. Override with `model.chat_template`
+  set to `always` or `never`. RULER inputs are already formatted. Set
+  `inference.truncation` to `middle` only if the protocol permits shortening.
+- For throughput use `inference.mode` set to `performance` and set
+  `inference.sampling.max_tokens` to a positive integer. Optionally specify
+  `inference.input_length` for fixed real prefixes. Do not combine that field
+  with middle truncation or `max_input_tokens`.
+
+Predictions and resolved settings are saved separately. Existing files cause an
+error. Failed runs can retain partial predictions without a completion summary.
+Quality writes `.scores.json` and performance writes `.performance.json`.
+See [timing and scoring](../../docs/evaluation.md) for units and interpretation.
+
+## Extend the registries
 
 Add a dataset by implementing `parse`, `score`, and `aggregate` from `base.py`, then
 register its factory with `DatasetRegistry.register('my_dataset')`. The factory

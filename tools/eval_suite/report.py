@@ -7,19 +7,19 @@ from tools.quality_intervals import paired_interval
 
 
 def report(manifest,receipts,output,*,title='固定基线与训练版本对照'):
-    plan=json.loads(Path(manifest).read_text());groups=defaultdict(list)
+    plan=json.loads(Path(manifest).read_text(encoding='utf-8'));groups=defaultdict(list)
     for u in plan:groups[(u['dataset'],u.get('nominal_length',0),u['task'])].append((u['file'],u['source_row']))
     methods={}; reference=None
     for name,path in receipts.items():
         if not Path(path).exists():methods[name]={};continue
-        directory=Path(json.loads(Path(path).read_text())['directory']);rows={}
-        identity=json.loads((directory/'identity.json').read_text())
+        directory=Path(json.loads(Path(path).read_text(encoding='utf-8'))['directory']);rows={}
+        identity=json.loads((directory/'identity.json').read_text(encoding='utf-8'))
         common={k:identity.get(k) for k in ['manifest','model','runtime','protocol','qwen3_yarn','truncation','max_model_len']}
         common['code']={k:v for k,v in identity.get('code',{}).items() if not k.endswith('/kmeans.py')}
         if reference is not None and common!=reference:raise ValueError('incompatible baseline identity')
         reference=common
         for f in (directory/'units').glob('*.json'):
-            d=json.loads(f.read_text())
+            d=json.loads(f.read_text(encoding='utf-8'))
             if digest(d['rows'])!=d['sha256']:raise ValueError('corrupt result: '+str(f))
             row=d['rows'][0];key=(row['file'],row['source_row'])
             if key in rows:raise ValueError('duplicate result')
@@ -55,11 +55,11 @@ def report(manifest,receipts,output,*,title='固定基线与训练版本对照')
                 entry['trained_minus_'+base+'_ci95_high']=None
         result.append(entry)
     out=Path(output);out.mkdir(parents=True,exist_ok=True);atomic_json(out/'summary.json',result)
-    with (out/'results.csv').open('w') as f:
+    with (out/'results.csv').open('w', encoding='utf-8', newline='') as f:
         w=csv.DictWriter(f,fieldnames=list(result[0]));w.writeheader();w.writerows(result)
     lines=[f'# {title}','', '仅完整单元显示分数，未完成显示—；差值单位为百分点。KMeans=全维Lloyd，K=ceil(N/16)，10轮。','']
     for name,path in receipts.items():
-        if Path(path).exists():lines += [f"- {name}: `{json.loads(Path(path).read_text())['directory']}`"]
+        if Path(path).exists():lines += [f"- {name}: `{json.loads(Path(path).read_text(encoding='utf-8'))['directory']}`"]
     lines += ['']
     for family,length in sorted({(r['dataset'],r['length']) for r in result}):
         if include_full:
@@ -81,8 +81,8 @@ def report(manifest,receipts,output,*,title='固定基线与训练版本对照')
             vals=[r[m+'_score'] for r in selected]
             macro[m]=sum(vals)/len(vals) if all(v is not None for v in vals) else None
         lines += ['', '任务等权平均：'+', '.join(f'{m}={fmt(v)}' for m,v in macro.items()), '']
-    (out/'REPORT.md').write_text('\n'.join(lines)+'\n')
+    (out/'REPORT.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--manifest',required=True);p.add_argument('--receipts',required=True);p.add_argument('--output',required=True);p.add_argument('--title',default='固定基线与训练版本对照');a=p.parse_args()
-    report(a.manifest,json.loads(Path(a.receipts).read_text()),a.output,title=a.title)
+    report(a.manifest,json.loads(Path(a.receipts).read_text(encoding='utf-8')),a.output,title=a.title)
