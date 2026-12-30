@@ -47,7 +47,7 @@ Supported datasets:
 
 ## Reproduce a run from JSON
 
-Use `--config` on its own. For an existing run, copy its `.config.json` sidecar
+Use `--config` without inline run options. Plugin flags are allowed. For an existing run, copy its `.config.json` sidecar
 and change `output` to an unused path. For example, save this file next to
 the `model` and `data` directories and run with `--config /path/to/run.json`.
 
@@ -87,11 +87,10 @@ See [timing and scoring](../../docs/evaluation.md) for units and interpretation.
 
 ## Extend the registries
 
-Add a dataset by implementing `parse`, `score`, and `aggregate` from `base.py`, then
-register its factory with `DatasetRegistry.register('my_dataset')`. The factory
-receives the task name. No model changes are required. Add a model through the
-existing `ModelRegistry.register('model_type')` adapter protocol; datasets need no
-changes.
+Follow the [dataset](../../docs/adding_datasets.md) and
+[model](../../docs/adding_models.md) guides. Use the
+[plugin loader](../../examples/plugins/README.md) to register extensions
+in both the parent process and spawned replicas.
 
 LongBench templates follow the reference benchmark distributed under the MIT
 license retained in `resources/LICENSE-LongBench.txt`. Local metrics implement its

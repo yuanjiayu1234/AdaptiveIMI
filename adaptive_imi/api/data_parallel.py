@@ -5,11 +5,13 @@ from multiprocessing import get_context
 import os
 
 from .llm import LLM
+from ..plugins import load_plugins
 
 
-def _init(device, factory, options):
+def _init(device, factory, options, plugins):
     global _replica
     os.environ["CUDA_VISIBLE_DEVICES"] = device
+    load_plugins(*plugins)
     _replica = factory(device="cuda:0", **options)
 
 
@@ -115,9 +117,10 @@ class DataParallelLLM:
         self._standard = factory is LLM
         self._joint = self._standard and options.get('joint_decode', False)
         self.batch_size = batch_size
+        plugins = load_plugins()
         self._workers = [
             ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=_init,
-                                initargs=(label, factory, options))
+                                initargs=(label, factory, options, plugins))
             for label in labels
         ]
 

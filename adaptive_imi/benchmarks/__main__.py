@@ -10,6 +10,16 @@ from ..models.registry import ModelRegistry
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(prog="python -m adaptive_imi.benchmarks", description=__doc__, argument_default=argparse.SUPPRESS)
+    from ..plugins import load_plugins
+    bootstrap = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    bootstrap.add_argument("--plugin", action="append", default=[])
+    plugin_args, remaining = bootstrap.parse_known_args(argv)
+    try:
+        load_plugins(*plugin_args.plugin)
+    except ValueError as exc:
+        parser.error(str(exc))
+    parser.allow_abbrev = False
+    parser.add_argument("--plugin", action="append", help="Trusted module with register(); repeatable")
     parser.add_argument("--list-models", action="store_true")
     parser.add_argument("--list-datasets", action="store_true")
     parser.add_argument("--config", help="JSON configuration instead of inline run options")
@@ -30,7 +40,7 @@ def parse_args(argv=None):
     parser.add_argument("--mode", choices=["quality", "performance"])
     parser.add_argument("--input-length", type=int, help="Exact real prompt prefix length in performance mode")
     parser.add_argument("--max-tokens", "--output-length", type=int, dest="max_tokens")
-    args = vars(parser.parse_args(argv))
+    args = vars(parser.parse_args(remaining))
     listing = False
     if args.pop("list_models", False):
         print("\n".join(ModelRegistry.names()))

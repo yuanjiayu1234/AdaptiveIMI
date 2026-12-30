@@ -133,6 +133,8 @@ def _waves(config, dataset, tokenizer, model_limit):
 
 def run(config, llm=None):
     """Run one dataset task. A failed run retains only complete prediction rows."""
+    from ..plugins import load_plugins
+    load_plugins()
     from contextlib import ExitStack
     import torch
     ds, inf = config.dataset, config.inference

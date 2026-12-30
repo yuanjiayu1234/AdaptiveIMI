@@ -1,10 +1,14 @@
 # Evaluate a model on a dataset
 
-[Install](installation.md) · [Generate text](../README.md) · [Add a dataset](../adaptive_imi/benchmarks/README.md) · [Resumable comparisons](../tools/eval_suite/README.md)
+[Install](installation.md) · [Generate text](../README.md) · [Add a dataset](adding_datasets.md) · [Add a model](adding_models.md) · [Resumable comparisons](../tools/eval_suite/README.md)
 
 Use `python -m adaptive_imi.benchmarks` for both scoring and throughput measurement.
 Choose a local checkpoint, a dataset adapter and a file. The adapter handles prompt
 formatting and scoring. The checkpoint determines the model architecture.
+
+Use [trusted plugin modules](../examples/plugins/README.md) with repeated
+`--plugin package.module` flags or set `ADAPTIVE_IMI_PLUGINS`. The same
+selection applies to every replica. Keep the module names with your run config.
 
 ## Run a paired comparison
 

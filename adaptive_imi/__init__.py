@@ -5,6 +5,7 @@ Implementation details should remain inside ``engine``, ``attention`` and
 ``cache``.
 """
 
+from .plugins import load_plugins
 from .api.llm import LLM
 from .api.data_parallel import DataParallelLLM
 from .api.outputs import CompletionOutput, RequestOutput
@@ -15,6 +16,7 @@ __all__ = [
     "AdaptiveIMIConfig",
     "CompletionOutput",
     "LLM",
+    "load_plugins",
     "DataParallelLLM",
     "RequestOutput",
     "SamplingParams",

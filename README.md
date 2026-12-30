@@ -5,10 +5,13 @@ AdaptiveIMI is a CUDA inference library for long-context decoder-only models. It
 | I want to… | Start here |
 |---|---|
 | Install from source and run a local model | [Installation and first generation](docs/installation.md) |
+| Add a checkpoint architecture | [Model adapter guide](docs/adding_models.md) |
+| Add an evaluation dataset | [Dataset adapter guide](docs/adding_datasets.md) |
+| Load external adapters on all workers | [Plugin examples](examples/plugins/README.md) |
 | Add an attention method without changing the engine | [Backend integration contract](docs/methods.md) |
 | Score LongBench, LongBench v2 or RULER and measure throughput | [Evaluation and reproduction](docs/evaluation.md) |
 | Run a resumable multi-method comparison | [Evaluation suite](tools/eval_suite/README.md) |
-| Learn a model-specific partition | [Offline partition tools](examples/partition_tools/README.md) |
+| Learn a model-specific partition | [Offline training and diagnostics](tools/research/README.md) |
 
 ## How inference works
 
