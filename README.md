@@ -15,7 +15,7 @@ AdaptiveIMI is a CUDA inference library for long-context decoder-only models. It
 
 ## How inference works
 
-Full Attention keeps the full KV history on the GPU. AdaptiveIMI builds a per-layer index during prefill, stores reordered prompt KV in pinned host memory and caches pages on the GPU. During decode it retrieves clusters under a token budget. Long generations can also use chunked generated-KV maintenance.
+Full Attention keeps the full KV history on the GPU. AdaptiveIMI builds a per-layer index during prefill, stores reordered prompt KV in pinned host memory and chooses GPU storage when preparing decode. During decode it retrieves clusters under a token budget. Long generations can also use chunked generated-KV maintenance.
 
 The example below uses a local checkpoint and a text file you supply. See [installation](docs/installation.md) for dependencies and environment variables.
 
@@ -42,7 +42,22 @@ print(len(result.prompt_token_ids), result.outputs[0].text)
 - For the dense baseline use `attention_backend="full"` and omit `imi_config`.
 - The example uses sequential RoPE pairs so it needs no learned artifact. For trained retrieval use `partition="learned"` and `partition_path` pointing to a matching JSON. Model weights, learned partitions and benchmark inputs are supplied separately.
 - The 10% budget applies to the indexed middle of the prompt. The fixed prefix and suffix default to 4 and 64 tokens. Short prompts can use dense attention. The default sparse threshold is 2,048 tokens. The example explicitly overrides both legacy policy settings. See [configuration](adaptive_imi/config/adaptive_imi.py).
-- Page capacity is planned from available GPU memory. Leave room for temporary tensors and enough host RAM for pinned KV. `cache_memory_bytes` caps the page budget and `cache_pages` requests a specific capacity.
+
+### GPU memory planning
+
+Leave `cache_pages` and `cache_memory_bytes` unset for automatic placement.
+Each native CUDA replica checks free memory after prefill. If its packed prompt
+KV, decode workspaces and `cache_reserve_bytes` fit together, it copies the
+indexed KV to the GPU once. Otherwise it keeps the prompt in pinned host memory
+and uses a GPU page cache. Joint decode makes one decision for all sparse
+length groups on that replica. Both paths use the same retrieval budget.
+
+Allow pinned host memory for the prompt in either mode. The one-time upload
+can increase the delay between the first and second tokens. To select paged
+offload explicitly, set `cache_memory_bytes` to cap page storage or
+`cache_pages` to request an exact capacity. Increase `cache_reserve_bytes`
+to leave more space for temporary allocations. The
+`adaptive_imi.cache.adaptive_imi` logger reports the chosen mode at INFO level.
 
 ## Batches and devices
 

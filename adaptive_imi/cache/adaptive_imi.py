@@ -1,6 +1,7 @@
 """Request-owned prompt KV storage and background index pipeline."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import logging
 from contextlib import nullcontext
 from typing import Any
@@ -20,8 +21,8 @@ from ..index.partition import (
     build_sequential_rope_partition,
     load_partition_spec,
 )
-from .capacity import CacheDemand, CachePlan, plan_cache_pages, tensor_bytes
-from .decode import CacheAwareWorkspace, DecodeWorkspace
+from .capacity import CacheDemand, CachePlan, plan_cache_pages, resident_fits, tensor_bytes
+from .decode import CacheAwareWorkspace, DecodeWorkspace, ResidentWorkspace
 from .generated_maintenance import GeneratedMaintenanceState, compute_delta_budget
 from .prefill_pipeline import PrefillPipeline
 from ..index.lifecycle import PromptLayerPhase
@@ -33,6 +34,33 @@ from ..protected.integrity import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def plan_storage(caches, page_planner, allow_resident):
+    """Reserve the entire replica before publishing or uploading any layer."""
+    allocations = page_planner()
+    config = caches[0].imi_config
+    if not allow_resident or config.cache_pages is not None or config.cache_memory_bytes is not None:
+        return allocations, None
+    sources = [[(ix.list_keys, ix.list_values) for ix in c._layer_indices] for c in caches]
+    sizes = [tensor_bytes(t) for layers in sources for pair in layers for t in pair]
+    if not resident_fits(allocations, sizes):
+        return allocations, None
+    device = caches[0].device
+    fixed = sum(plan.fixed_bytes for plan, _ in allocations)
+    try:
+        buffers = [[tuple(torch.empty_like(t, device=device) for t in pair)
+                    for pair in layers] for layers in sources]
+        if torch.cuda.mem_get_info(device)[0] >= fixed + config.cache_reserve_bytes:
+            return allocations, buffers
+        del buffers
+    except torch.cuda.OutOfMemoryError:
+        # Leave the exception scope before freeing cached allocator segments.
+        pass
+    torch.cuda.empty_cache()
+    logger.info("Resident reservation failed, retaining paged offload")
+    # Another process may have claimed memory since the original snapshot.
+    return page_planner(), None
 
 
 def _direct_table_fits(index: LayerIndex, page_size: int, width: int) -> bool:
@@ -134,7 +162,7 @@ class AdaptiveIMIKVCache:
         self._static_keys: list[torch.Tensor | None] = [None] * model_config.num_layers
         self._static_values: list[torch.Tensor | None] = [None] * model_config.num_layers
         self._decode_workspaces: list[DecodeWorkspace | None] = [None] * model_config.num_layers
-        self._cache_workspaces: list[CacheAwareWorkspace | None] = [None] * model_config.num_layers
+        self._cache_workspaces: list[CacheAwareWorkspace | ResidentWorkspace | None] = [None] * model_config.num_layers
         self._prefill_started = False
         self._prefill_finalized = False
         self._decode_prepared = False
@@ -401,7 +429,8 @@ class AdaptiveIMIKVCache:
             "generated KV/index update is reserved for the online update path"
         )
 
-    def prepare_decode(self, *, supports_direct_pages: bool = False, allocation=None) -> None:
+    def prepare_decode(self, *, supports_direct_pages: bool = False, allocation=None,
+                       allow_resident=False, resident=None) -> None:
         """Allocate execution buffers and GPU cache metadata."""
         verify_runtime_methods(self)
         self._ensure_open()
@@ -412,10 +441,18 @@ class AdaptiveIMIKVCache:
         for layer_idx, index in enumerate(self._layer_indices):
             if index is None:
                 raise RuntimeError(f"AdaptiveIMI layer {layer_idx} index is not ready")
-        self.cache_plan, share_execution = self._plan_cache() if allocation is None else allocation
-        if allocation is not None:
-            logger.info("joint cache lengths=%s shared=%s plan=%s",
-                        self.input_lengths, share_execution, self.cache_plan)
+        if allocation is None:
+            plans, reserved = plan_storage([self], lambda: [self._plan_cache()], allow_resident)
+            self.cache_plan, share_execution = plans[0]
+            resident = None if reserved is None else reserved[0]
+        else:
+            self.cache_plan, share_execution = allocation
+        if resident is not None:
+            size = sum(tensor_bytes(t) for pair in resident for t in pair)
+            self.cache_plan = replace(self.cache_plan, cache_pages=0, resident_bytes=size)
+        logger.info("AdaptiveIMI storage=%s lengths=%s shared=%s plan=%s",
+                    "resident" if resident is not None else "paged",
+                    self.input_lengths, share_execution, self.cache_plan)
         shared_kv = None
         spill_chunk = self._generated_spill_chunk()
         if spill_chunk is not None:
@@ -425,6 +462,7 @@ class AdaptiveIMIKVCache:
             cache_workspace = self._allocate_cache_workspace(
                 index, cache_pages=self.cache_plan.cache_pages,
                 supports_direct_pages=supports_direct_pages, shared_kv=shared_kv,
+                resident=None if resident is None else resident[layer_idx],
             )
             if share_execution:
                 base = cache_workspace.base
@@ -544,7 +582,7 @@ class AdaptiveIMIKVCache:
             raise RuntimeError(f"AdaptiveIMI decode workspace is not ready for layer {layer_idx}")
         return workspace
 
-    def cache_aware_workspace(self, layer_idx: int) -> CacheAwareWorkspace:
+    def cache_aware_workspace(self, layer_idx: int) -> CacheAwareWorkspace | ResidentWorkspace:
         self._ensure_open()
         self._validate_layer(layer_idx)
         if not self._decode_prepared:
@@ -700,7 +738,6 @@ class AdaptiveIMIKVCache:
                                 fixed_bytes=fixed_bytes, page_bytes=page_bytes, useful_pages=useful_pages,
                                 requested_pages=config.cache_pages,
                                 memory_limit_bytes=config.cache_memory_bytes)
-        logger.info("AdaptiveIMI page cache: %s", plan)
         return plan, share
 
     def _allocate_cache_workspace(
@@ -711,7 +748,8 @@ class AdaptiveIMIKVCache:
         base: DecodeWorkspace | None = None,
         supports_direct_pages: bool = False,
         shared_kv=None,
-    ) -> CacheAwareWorkspace:
+        resident=None,
+    ) -> CacheAwareWorkspace | ResidentWorkspace:
         """Allocate the minimum metadata required by the legacy cache-plan ABI."""
         page_size = int(self.imi_config.page_size)
         pages_per_cluster = int(self.imi_config.pages_per_cluster)
@@ -732,7 +770,7 @@ class AdaptiveIMIKVCache:
         required_buffer_pages = max(required_buffer_pages, selected_page_bound)
         hash_size = 1 << (max(cache_pages * 4, 16) - 1).bit_length()
         # Both lookup and publication use zero key columns for direct addressing.
-        direct = supports_direct_pages and _direct_table_fits(index, page_size, hash_size)
+        direct = resident is None and supports_direct_pages and _direct_table_fits(index, page_size, hash_size)
         spill_chunk = self._generated_spill_chunk()
         max_recent = (2 * spill_chunk) if spill_chunk is not None else int(self.max_new_tokens)
         delta_budget = (
@@ -754,6 +792,11 @@ class AdaptiveIMIKVCache:
         )
         if base is None:
             base = self._allocate_decode_workspace(index, execution_stride=execution_stride, shared_kv=shared_kv)
+        if resident is not None:
+            keys, values = resident
+            keys.copy_(index.list_keys, non_blocking=True)
+            values.copy_(index.list_values, non_blocking=True)
+            return ResidentWorkspace(base, keys, values)
         device = index.centroids.device
         int32 = {"dtype": torch.int32, "device": device}
         int64 = {"dtype": torch.int64, "device": device}

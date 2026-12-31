@@ -15,6 +15,7 @@ class CachePlan:
     reserve_bytes: int
     fixed_bytes: int
     page_bytes: int
+    resident_bytes: int = 0
 
 
 def plan_cache_pages(*, free_bytes, reserve_bytes, fixed_bytes, page_bytes, useful_pages,
@@ -100,3 +101,16 @@ def plan_joint_pages(demands, *, free_bytes, config):
         plans.append((CachePlan(plan.cache_pages, plan.budget_pages, d.useful_pages, free_bytes,
                                 config.cache_reserve_bytes, f, d.page_bytes), f < d.fixed_bytes))
     return plans
+
+
+def resident_fits(allocations, payloads):
+    """A replica shares one driver free-memory reading across all requests."""
+    plan = allocations[0][0]
+    if any(shared for _, shared in allocations):
+        return False
+    # Round each large allocator segment up independently. Keep the full
+    # paged fixed estimate as extra headroom for graph capture and scratch.
+    unit = 2 << 20
+    required = sum(p.fixed_bytes for p, _ in allocations)
+    required += sum((size + unit - 1) // unit * unit for size in payloads)
+    return required + plan.reserve_bytes <= plan.free_bytes

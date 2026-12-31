@@ -8,7 +8,9 @@ import torch
 from ..config.adaptive_imi import AdaptiveIMIConfig
 from ..config.model import ModelConfig
 from ..config.request import RequestContext
-from ..cache.adaptive_imi import AdaptiveIMIKVCache
+from ..cache.adaptive_imi import AdaptiveIMIKVCache, plan_storage
+from ..cache.decode import ResidentWorkspace
+from ..kernels.native_adaptive_imi_ops import NativeAdaptiveIMIOps
 from ..cache.batch_promotion import BatchPromotionState
 from ..index.builder import GpuIMIIndexBuilder
 from ..kernels.bundle import KernelBundle
@@ -263,78 +265,82 @@ class AdaptiveIMIAttentionBackend:
         padding_cluster_id = int(index.cluster_sizes.shape[1]) - 1
         mark("search")
 
-        adaptive.build_cache_aware_plan(
-            selected,
-            index.cluster_offsets,
-            index.cluster_sizes,
-            workspace.hash_keys,
-            workspace.hash_values,
-            workspace.miss_offsets,
-            workspace.miss_sizes,
-            workspace.miss_cumsum,
-            workspace.miss_cluster_cumsum,
-            workspace.miss_counts,
-            workspace.miss_copy_offsets,
-            workspace.miss_copy_sizes,
-            workspace.miss_copy_cumsum,
-            workspace.miss_copy_counts,
-            workspace.cluster_copy_offsets,
-            workspace.cluster_copy_sizes,
-            workspace.cluster_copy_cumsum,
-            workspace.cluster_copy_counts,
-            workspace.miss_page_keys,
-            workspace.admit_starts,
-            workspace.hit_offsets,
-            workspace.hit_sizes,
-            workspace.hit_cumsum,
-            workspace.hit_counts,
-            workspace.valid_lengths,
-            workspace.groups,
-            workspace.nprobe,
-            int(index.cluster_sizes.shape[1]),
-            workspace.buffer_pages,
-            workspace.page_size,
-            workspace.hash_size,
-            padding_cluster_id,
-        )
-        mark("plan")
+        resident = isinstance(workspace, ResidentWorkspace)
+        if resident:
+            workspace.gather(adaptive, index, selected, mark)
+        else:
+            adaptive.build_cache_aware_plan(
+                selected,
+                index.cluster_offsets,
+                index.cluster_sizes,
+                workspace.hash_keys,
+                workspace.hash_values,
+                workspace.miss_offsets,
+                workspace.miss_sizes,
+                workspace.miss_cumsum,
+                workspace.miss_cluster_cumsum,
+                workspace.miss_counts,
+                workspace.miss_copy_offsets,
+                workspace.miss_copy_sizes,
+                workspace.miss_copy_cumsum,
+                workspace.miss_copy_counts,
+                workspace.cluster_copy_offsets,
+                workspace.cluster_copy_sizes,
+                workspace.cluster_copy_cumsum,
+                workspace.cluster_copy_counts,
+                workspace.miss_page_keys,
+                workspace.admit_starts,
+                workspace.hit_offsets,
+                workspace.hit_sizes,
+                workspace.hit_cumsum,
+                workspace.hit_counts,
+                workspace.valid_lengths,
+                workspace.groups,
+                workspace.nprobe,
+                int(index.cluster_sizes.shape[1]),
+                workspace.buffer_pages,
+                workspace.page_size,
+                workspace.hash_size,
+                padding_cluster_id,
+            )
+            mark("plan")
 
-        # Shared attention scratch is overwritten only after the previous
-        # layer's attention and cache promotion on this same stream.
-        workspace.base.stage_prefix()
-        adaptive.gather_miss(
-            index.list_keys,
-            workspace.execution_keys,
-            index.list_values,
-            workspace.execution_values,
-            workspace.miss_copy_offsets,
-            workspace.miss_copy_sizes,
-            workspace.miss_copy_cumsum,
-            workspace.miss_copy_counts,
-            workspace.groups,
-            int(index.list_keys.shape[2]),
-            workspace.execution_stride,
-            workspace.buffer_pages,
-            workspace.prefix_length,
-        )
-        adaptive.gather_hits(
-            workspace.cache_keys,
-            workspace.execution_keys,
-            workspace.cache_values,
-            workspace.execution_values,
-            workspace.miss_sizes,
-            workspace.miss_cumsum,
-            workspace.miss_counts,
-            workspace.hit_offsets,
-            workspace.hit_sizes,
-            workspace.hit_cumsum,
-            workspace.hit_counts,
-            workspace.groups,
-            workspace.cache_pages,
-            workspace.execution_stride,
-            workspace.buffer_pages,
-            workspace.prefix_length,
-        )
+            # Shared attention scratch is overwritten only after the previous
+            # layer's attention and cache promotion on this same stream.
+            workspace.base.stage_prefix()
+            adaptive.gather_miss(
+                index.list_keys,
+                workspace.execution_keys,
+                index.list_values,
+                workspace.execution_values,
+                workspace.miss_copy_offsets,
+                workspace.miss_copy_sizes,
+                workspace.miss_copy_cumsum,
+                workspace.miss_copy_counts,
+                workspace.groups,
+                int(index.list_keys.shape[2]),
+                workspace.execution_stride,
+                workspace.buffer_pages,
+                workspace.prefix_length,
+            )
+            adaptive.gather_hits(
+                workspace.cache_keys,
+                workspace.execution_keys,
+                workspace.cache_values,
+                workspace.execution_values,
+                workspace.miss_sizes,
+                workspace.miss_cumsum,
+                workspace.miss_counts,
+                workspace.hit_offsets,
+                workspace.hit_sizes,
+                workspace.hit_cumsum,
+                workspace.hit_counts,
+                workspace.groups,
+                workspace.cache_pages,
+                workspace.execution_stride,
+                workspace.buffer_pages,
+                workspace.prefix_length,
+            )
         workspace.valid_lengths.add_(workspace.prefix_length)
         if workspace.generated_maintenance is not None:
             workspace.generated_maintenance.gather_delta_pages(adaptive, workspace, selected)
@@ -358,9 +364,10 @@ class AdaptiveIMIAttentionBackend:
         mark("attention")
         # Promotion reads the execution buffer, so it follows attention and
         # precedes append_recent (which advances prefix_length in-place).
-        workspace.batch_promotion.promote(
-            workspace, index, selected, workspace.prefix_length
-        )
+        if not resident:
+            workspace.batch_promotion.promote(
+                workspace, index, selected, workspace.prefix_length
+            )
         mark("promotion")
         workspace.append_recent(key, value, adaptive)
         mark("append_recent")
@@ -423,13 +430,21 @@ class AdaptiveIMIAttentionBackend:
         if len(devices) != 1:
             raise ValueError("joint cache planning requires one device per replica")
         demands = [s.cache.cache_demand() for s in sparse]
-        torch.cuda.empty_cache()
-        free, _ = torch.cuda.mem_get_info(sparse[0].cache.device)
-        allocations = plan_joint_pages(demands, free_bytes=free, config=self.config)
-        for session, allocation in zip(sparse, allocations, strict=True):
-            self.prepare_decode(session, allocation=allocation)
 
-    def prepare_decode(self, session: Any, *, allocation=None) -> None:
+        def page_planner():
+            torch.cuda.empty_cache()
+            free, _ = torch.cuda.mem_get_info(sparse[0].cache.device)
+            return plan_joint_pages(demands, free_bytes=free, config=self.config)
+
+        allocations, reserved = plan_storage(
+            [s.cache for s in sparse], page_planner,
+            all(isinstance(s.kernels.adaptive_imi, NativeAdaptiveIMIOps) for s in sparse),
+        )
+        for i, session in enumerate(sparse):
+            self.prepare_decode(session, allocation=allocations[i],
+                                resident=None if reserved is None else reserved[i])
+
+    def prepare_decode(self, session: Any, *, allocation=None, resident=None) -> None:
         """Allocate decode buffers and warm the page cache."""
         if isinstance(session, FullAttentionSession):
             return self.full_backend.prepare_decode(session)
@@ -437,11 +452,15 @@ class AdaptiveIMIAttentionBackend:
         if torch.device(session.cache.device).type != "cuda":
             raise ValueError("AdaptiveIMI decode requires CUDA")
         session.cache.prepare_decode(
-            allocation=allocation, supports_direct_pages=getattr(session.kernels.adaptive_imi, "supports_direct_pages", False)
+            allocation=allocation, resident=resident,
+            allow_resident=isinstance(session.kernels.adaptive_imi, NativeAdaptiveIMIOps),
+            supports_direct_pages=getattr(session.kernels.adaptive_imi, "supports_direct_pages", False)
         )
         model = session.cache.model_config
         for layer in range(model.num_layers):
             workspace = session.cache.cache_aware_workspace(layer)
+            if isinstance(workspace, ResidentWorkspace):
+                continue
             workspace.batch_promotion = BatchPromotionState.create(
                 workspace, session.cache.layer_index(layer), self.config.cache_hot_ratio)
             self._warm_cache(session, layer, workspace)

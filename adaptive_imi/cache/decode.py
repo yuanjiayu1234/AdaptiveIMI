@@ -113,6 +113,38 @@ class DecodeWorkspace:
 
 
 @dataclass
+class ResidentWorkspace:
+    """Packed prompt KV, without page lookup or promotion buffers."""
+
+    base: DecodeWorkspace
+    keys: torch.Tensor
+    values: torch.Tensor
+    generated_maintenance: object | None = None
+    buffer_pages: int = 0
+    cache_pages: int = 0
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def gather(self, adaptive, index, selected, mark):
+        # Native hard-budget selection compacts positive-size clusters in
+        # score order. The trailing padding column has size zero.
+        w = self.base
+        torch.gather(index.cluster_sizes, 1, selected, out=w.copy_sizes)
+        torch.gather(index.cluster_offsets, 1, selected, out=w.source_offsets)
+        ends = torch.cumsum(w.copy_sizes, 1, dtype=torch.int32)
+        torch.sub(ends, w.copy_sizes, out=w.destination_offsets)
+        torch.sum(w.copy_sizes > 0, 1, dtype=torch.int32, out=w.copy_counts)
+        w.valid_lengths.copy_(ends[:, -1])
+        mark("plan")
+        adaptive.gather_miss(
+            self.keys, w.execution_keys, self.values, w.execution_values,
+            w.source_offsets, w.copy_sizes, w.destination_offsets, w.copy_counts,
+            w.groups, self.keys.shape[2], w.execution_stride, w.nprobe, w.prefix_length,
+        )
+
+
+@dataclass
 class CacheAwareWorkspace:
     """Native cache-aware descriptors and page metadata for one layer."""
 
